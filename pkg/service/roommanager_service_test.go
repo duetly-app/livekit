@@ -123,3 +123,99 @@ func TestWhipSendConnectionNotifySkipsClosedParticipant(t *testing.T) {
 	require.ErrorIs(t, err, ErrParticipantNotFound)
 	require.Zero(t, cli.notifyCount.Load(), "should not issue an RPC for a closed participant")
 }
+
+func whipSubscribeWaitTracks(publisher string, names ...string) map[string]*rpc.WHIPCreateRequest_TrackList {
+	return map[string]*rpc.WHIPCreateRequest_TrackList{publisher: {TrackNames: names}}
+}
+
+func shortenWhipSubscribeWait(t *testing.T) {
+	origInterval, origTimeout := whipSubscribeWaitInterval, whipSubscribeWaitTimeout
+	whipSubscribeWaitInterval = 5 * time.Millisecond
+	t.Cleanup(func() { whipSubscribeWaitInterval, whipSubscribeWaitTimeout = origInterval, origTimeout })
+}
+
+// runWhipSubscribeWait starts the wait in a goroutine and returns the channel of its result.
+func runWhipSubscribeWait(ctx context.Context, participant *typesfakes.FakeLocalParticipant) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		done <- whipService{}.waitForSubscribedTracks(ctx, participant, whipSubscribeWaitTracks("pub", "mic", "cam"))
+	}()
+	return done
+}
+
+func requireWhipSubscribeWaitResult(t *testing.T, done <-chan error) error {
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(time.Second):
+		t.Fatal("wait did not return")
+		return nil
+	}
+}
+
+// TestWhipWaitForSubscribedTracksReturnsOnceSubscribed verifies the wait ends when every listed
+// track is subscribed.
+func TestWhipWaitForSubscribedTracksReturnsOnceSubscribed(t *testing.T) {
+	shortenWhipSubscribeWait(t)
+
+	var subscribed atomic.Bool
+	participant := &typesfakes.FakeLocalParticipant{}
+	participant.IsTrackNameSubscribedStub = func(livekit.ParticipantIdentity, string) bool { return subscribed.Load() }
+
+	done := runWhipSubscribeWait(context.Background(), participant)
+	select {
+	case <-done:
+		t.Fatal("returned before the tracks were subscribed")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	subscribed.Store(true)
+	require.NoError(t, requireWhipSubscribeWaitResult(t, done))
+}
+
+// TestWhipWaitForSubscribedTracksStopsOnContextCancel verifies a track that never appears does not
+// keep the wait, and its polling goroutines, alive once the request is done.
+func TestWhipWaitForSubscribedTracksStopsOnContextCancel(t *testing.T) {
+	shortenWhipSubscribeWait(t)
+
+	participant := &typesfakes.FakeLocalParticipant{}
+	participant.IsTrackNameSubscribedReturns(false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := runWhipSubscribeWait(ctx, participant)
+	cancel()
+	require.ErrorIs(t, requireWhipSubscribeWaitResult(t, done), context.Canceled)
+
+	// the polling has stopped as well
+	calls := participant.IsTrackNameSubscribedCallCount()
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, calls, participant.IsTrackNameSubscribedCallCount())
+}
+
+// TestWhipWaitForSubscribedTracksStopsAtTimeout verifies the server-side bound holds when the
+// request context has no deadline.
+func TestWhipWaitForSubscribedTracksStopsAtTimeout(t *testing.T) {
+	shortenWhipSubscribeWait(t)
+	whipSubscribeWaitTimeout = 30 * time.Millisecond
+
+	participant := &typesfakes.FakeLocalParticipant{}
+	participant.IsTrackNameSubscribedReturns(false)
+
+	done := runWhipSubscribeWait(context.Background(), participant)
+	require.ErrorIs(t, requireWhipSubscribeWaitResult(t, done), context.DeadlineExceeded)
+}
+
+// TestWhipWaitForSubscribedTracksStopsWhenParticipantLeaves verifies the wait ends when the
+// participant closes before the tracks appear.
+func TestWhipWaitForSubscribedTracksStopsWhenParticipantLeaves(t *testing.T) {
+	shortenWhipSubscribeWait(t)
+
+	var closed atomic.Bool
+	participant := &typesfakes.FakeLocalParticipant{}
+	participant.IsTrackNameSubscribedReturns(false)
+	participant.IsClosedStub = func() bool { return closed.Load() }
+
+	done := runWhipSubscribeWait(context.Background(), participant)
+	closed.Store(true)
+	require.ErrorIs(t, requireWhipSubscribeWaitResult(t, done), ErrParticipantNotFound)
+}

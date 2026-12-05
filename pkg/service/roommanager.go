@@ -560,7 +560,8 @@ func (r *RoomManager) StartSession(
 
 	// join room
 	opts := rtc.ParticipantOptions{
-		AutoSubscribe: pi.AutoSubscribe,
+		AutoSubscribe:           pi.AutoSubscribe,
+		AutoSubscribeTrackNames: pi.AutoSubscribeTrackNames,
 	}
 	if pi.AutoSubscribeDataTrack != nil {
 		opts.AutoSubscribeDataTrack = *pi.AutoSubscribeDataTrack

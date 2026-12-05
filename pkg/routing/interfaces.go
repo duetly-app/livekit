@@ -191,6 +191,7 @@ type ParticipantInit struct {
 	ReconnectReason         livekit.ReconnectReason
 	AutoSubscribe           bool
 	AutoSubscribeDataTrack  *bool
+	AutoSubscribeTrackNames map[livekit.ParticipantIdentity][]string // if set, auto-subscribe only to these publisher tracks (one-shot WHIP)
 	Client                  *livekit.ClientInfo
 	Grants                  *auth.ClaimGrants
 	APIKey                  string

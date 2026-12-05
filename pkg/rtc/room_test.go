@@ -506,6 +506,59 @@ func TestNewTrack(t *testing.T) {
 		require.Equal(t, 0, p0.SubscribeToTrackCallCount())
 		require.Equal(t, 1, p1.SubscribeToTrackCallCount())
 	})
+
+	t.Run("track name filter limits auto-subscription", func(t *testing.T) {
+		rm := newRoomWithParticipants(t, testRoomOpts{num: 3})
+		lpl := rm.LocalParticipantListener()
+
+		participants := rm.GetParticipants()
+		sub := participants[0].(*typesfakes.FakeLocalParticipant)
+		other := participants[1].(*typesfakes.FakeLocalParticipant)
+		pub := participants[2].(*typesfakes.FakeLocalParticipant)
+
+		rm.lock.Lock()
+		rm.participantOpts[sub.Identity()].AutoSubscribeTrackNames = map[livekit.ParticipantIdentity][]string{
+			pub.Identity(): {"mic"},
+		}
+		rm.lock.Unlock()
+
+		lpl.OnTrackPublished(pub, NewMockTrack(livekit.TrackType_VIDEO, "webcam"))
+		lpl.OnTrackPublished(other, NewMockTrack(livekit.TrackType_AUDIO, "mic"))
+		require.Equal(t, 0, sub.SubscribeToTrackCallCount(), "unlisted track or publisher")
+
+		mic := NewMockTrack(livekit.TrackType_AUDIO, "mic")
+		lpl.OnTrackPublished(pub, mic)
+		require.Equal(t, 1, sub.SubscribeToTrackCallCount())
+		trackID, _ := sub.SubscribeToTrackArgsForCall(0)
+		require.Equal(t, mic.ID(), trackID)
+
+		// participants without a filter keep subscribing to everything
+		require.Equal(t, 2, other.SubscribeToTrackCallCount())
+	})
+}
+
+func TestSubscribeToExistingTracksTrackNameFilter(t *testing.T) {
+	rm := newRoomWithParticipants(t, testRoomOpts{num: 3})
+
+	participants := rm.GetParticipants()
+	sub := participants[0].(*typesfakes.FakeLocalParticipant)
+	other := participants[1].(*typesfakes.FakeLocalParticipant)
+	pub := participants[2].(*typesfakes.FakeLocalParticipant)
+
+	mic := NewMockTrack(livekit.TrackType_AUDIO, "mic")
+	pub.GetPublishedTracksReturns([]types.MediaTrack{NewMockTrack(livekit.TrackType_VIDEO, ""), mic})
+	other.GetPublishedTracksReturns([]types.MediaTrack{NewMockTrack(livekit.TrackType_AUDIO, "mic")})
+
+	rm.lock.Lock()
+	rm.participantOpts[sub.Identity()].AutoSubscribeTrackNames = map[livekit.ParticipantIdentity][]string{
+		pub.Identity(): {"mic"},
+	}
+	rm.lock.Unlock()
+
+	rm.subscribeToExistingTracks(sub, false)
+	require.Equal(t, 1, sub.SubscribeToTrackCallCount())
+	trackID, _ := sub.SubscribeToTrackArgsForCall(0)
+	require.Equal(t, mic.ID(), trackID)
 }
 
 func TestActiveSpeakers(t *testing.T) {
