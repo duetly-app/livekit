@@ -142,9 +142,9 @@ func whipSubscribeWaitTracks(publisher string, names ...string) map[string]*rpc.
 }
 
 func shortenWhipSubscribeWait(t *testing.T) {
-	orig := whipSubscribeWaitInterval
+	origInterval, origTimeout := whipSubscribeWaitInterval, whipSubscribeWaitTimeout
 	whipSubscribeWaitInterval = 5 * time.Millisecond
-	t.Cleanup(func() { whipSubscribeWaitInterval = orig })
+	t.Cleanup(func() { whipSubscribeWaitInterval, whipSubscribeWaitTimeout = origInterval, origTimeout })
 }
 
 // TestWhipWaitForSubscribedTracksReturnsOnceSubscribed verifies the wait ends when every listed
@@ -204,6 +204,28 @@ func TestWhipWaitForSubscribedTracksStopsOnContextCancel(t *testing.T) {
 	calls := participant.IsTrackNameSubscribedCallCount()
 	time.Sleep(50 * time.Millisecond)
 	require.Equal(t, calls, participant.IsTrackNameSubscribedCallCount())
+}
+
+// TestWhipWaitForSubscribedTracksStopsAtTimeout verifies the server-side bound holds when the
+// request context has no deadline.
+func TestWhipWaitForSubscribedTracksStopsAtTimeout(t *testing.T) {
+	shortenWhipSubscribeWait(t)
+	whipSubscribeWaitTimeout = 30 * time.Millisecond
+
+	participant := &typesfakes.FakeLocalParticipant{}
+	participant.IsTrackNameSubscribedReturns(false)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- whipService{}.waitForSubscribedTracks(context.Background(), participant, whipSubscribeWaitTracks("pub", "mic"))
+	}()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(time.Second):
+		t.Fatal("did not stop at the server-side timeout")
+	}
 }
 
 // TestWhipWaitForSubscribedTracksStopsWhenParticipantLeaves verifies the wait ends when the

@@ -27,6 +27,9 @@ var whipSessionNotifyInterval = 10 * time.Second
 // for the tracks of a one-shot WHIP request. It is a var so tests can shorten it.
 var whipSubscribeWaitInterval = 50 * time.Millisecond
 
+// whipSubscribeWaitTimeout bounds that wait on the server side, whatever the request deadline is.
+var whipSubscribeWaitTimeout = 10 * time.Second
+
 type whipService struct {
 	*RoomManager
 
@@ -47,14 +50,17 @@ func newWhipService(rm *RoomManager) (*whipService, error) {
 }
 
 // waitForSubscribedTracks blocks until the participant is subscribed to every listed track. It gives
-// up when ctx is done or the participant has closed: a track that never appears (a wrong name, a
-// publisher that left) would otherwise be waited on forever. Tracks are checked one after another,
-// so a long track list does not start a goroutine per track.
+// up when ctx is done, after whipSubscribeWaitTimeout, or when the participant has closed: a track
+// that never appears (a wrong name, a publisher that left) would otherwise be waited on forever.
+// Tracks are checked one after another, so a long track list does not start a goroutine per track.
 func (s whipService) waitForSubscribedTracks(
 	ctx context.Context,
 	lp types.LocalParticipant,
 	tracks map[string]*rpc.WHIPCreateRequest_TrackList,
 ) error {
+	ctx, cancel := context.WithTimeout(ctx, whipSubscribeWaitTimeout)
+	defer cancel()
+
 	ticker := time.NewTicker(whipSubscribeWaitInterval)
 	defer ticker.Stop()
 
@@ -84,6 +90,15 @@ func (s whipService) Create(ctx context.Context, req *rpc.WHIPCreateRequest) (*r
 	}
 
 	prometheus.IncrementParticipantRtcInit(1)
+
+	// one-shot signalling cannot renegotiate: subscribe to the requested tracks only, so that no
+	// other track takes the transceivers of the offer
+	if len(req.SubscribedParticipantTracks) > 0 {
+		pi.AutoSubscribeTrackNames = make(map[livekit.ParticipantIdentity][]string, len(req.SubscribedParticipantTracks))
+		for identity, trackList := range req.SubscribedParticipantTracks {
+			pi.AutoSubscribeTrackNames[livekit.ParticipantIdentity(identity)] = trackList.GetTrackNames()
+		}
+	}
 
 	if err = s.RoomManager.StartSession(
 		ctx,

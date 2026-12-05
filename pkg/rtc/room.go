@@ -169,6 +169,18 @@ type Room struct {
 type ParticipantOptions struct {
 	AutoSubscribe          bool
 	AutoSubscribeDataTrack bool
+	// AutoSubscribeTrackNames, when not empty, limits auto-subscription to these tracks, by
+	// publisher identity and track name. A one-shot WHIP subscriber needs it: it cannot renegotiate,
+	// so any other track would take the transceiver meant for a listed one.
+	AutoSubscribeTrackNames map[livekit.ParticipantIdentity][]string
+}
+
+// allowsTrack reports whether auto-subscription covers this track of this publisher
+func (o *ParticipantOptions) allowsTrack(publisher livekit.ParticipantIdentity, trackName string) bool {
+	if o == nil || len(o.AutoSubscribeTrackNames) == 0 {
+		return true
+	}
+	return slices.Contains(o.AutoSubscribeTrackNames[publisher], trackName)
 }
 
 type agentDispatch struct {
@@ -1137,7 +1149,8 @@ func (r *Room) onTrackPublished(participant types.Participant, track types.Media
 			// not fully joined. don't subscribe yet
 			continue
 		}
-		if !r.autoSubscribe(existingParticipant) {
+		if !r.autoSubscribe(existingParticipant) ||
+			!r.participantOpts[existingParticipant.Identity()].allowsTrack(participant.Identity(), track.Name()) {
 			continue
 		}
 		subscribers = append(subscribers, existingParticipant)
@@ -1569,6 +1582,7 @@ func (r *Room) subscribeToExistingTracks(p types.LocalParticipant, isSync bool) 
 	r.lock.RLock()
 	autoSubscribe := r.autoSubscribe(p)
 	autoSubscribeDataTrack := r.autoSubscribeDataTrack(p)
+	opts := r.participantOpts[p.Identity()]
 	r.lock.RUnlock()
 
 	var trackIDs []livekit.TrackID
@@ -1581,6 +1595,9 @@ func (r *Room) subscribeToExistingTracks(p types.LocalParticipant, isSync bool) 
 		// subscribe to all
 		if autoSubscribe {
 			for _, track := range op.GetPublishedTracks() {
+				if !opts.allowsTrack(op.Identity(), track.Name()) {
+					continue
+				}
 				trackIDs = append(trackIDs, track.ID())
 				p.SubscribeToTrack(track.ID(), isSync)
 			}
